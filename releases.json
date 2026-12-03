@@ -1,5 +1,13 @@
 [
  {
+  "version": "1.9.6",
+  "tag": "v1.9.6",
+  "title": "ASR Tools v1.9.6",
+  "date": "2026-12-03",
+  "notes": "- 模型更新：新增「同時同步 UV」（預設勾選）。把 rig 檔模型的 UV（所有 UV set、目前使用的 UV set）複製到動作檔的同一個模型，寫在蒙皮前的原始形狀上，不會多出歷史節點，動作和權重不受影響。點和面的順序要完全一樣才會換；不一樣的模型 UV 會略過（權重照換），紀錄裡會寫原因",
+  "url": "https://github.com/JustSadow/ASR-Tools/releases/download/v1.9.6/ASR_Tools_v1.9.6.zip"
+ },
+ {
   "version": "1.9.5",
   "tag": "v1.9.5",
   "title": "ASR Tools v1.9.5",

@@ -83,8 +83,13 @@ def main():
                 continue
             emit(type="log", msg=u"[%d/%d] %s" % (i + 1, len(items), os.path.basename(it["src"])))
             try:
-                r = wt.swap_file(it["src"], it["out"], data, overwrite=job.get("overwrite", False), cb=cb)
+                r = wt.swap_file(it["src"], it["out"], data, overwrite=job.get("overwrite", False), cb=cb,
+                                 uv=job.get("uv", False))
                 msg = u"換了 %d 個模型" % len(r["done"])
+                if job.get("uv"):
+                    uvd = sum(1 for d in r["done"] if d.get("uv") == "done")
+                    uve = [d["mesh"] for d in r["done"] if d.get("uv") == "error"]
+                    msg += u"，UV 同步 %d 個" % uvd + ((u"（%s 沒換，看紀錄）" % ", ".join(uve)) if uve else u"")
                 added = sorted({a for d in r["done"] for a in d["added"]})
                 if added:
                     msg += u"，補上骨頭 %s" % ", ".join(added)

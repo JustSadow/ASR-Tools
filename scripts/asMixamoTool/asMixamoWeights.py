@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Swap skin weights.
+"""Swap skin weights (and, optionally, UVs).
 
 Reads every skinCluster of a rig file (e.g. CharA_Rig.mb with fixed weights) and writes the
 weights into animation files that carry an older copy of the same rig.  Only skinCluster data
-changes (weights, bind matrices, missing influences); keys, anim layers, controls and joints are
-never touched - every file is checked before it is saved.
+changes (weights, bind matrices, missing influences) - plus the UVs when asked, written into the mesh's original
+(pre-skin) shape so no history node is added; keys, anim layers, controls and joints are never touched - every file
+is checked before it is saved.
 """
 import datetime
+import hashlib
 import os
 import shutil
 
@@ -82,12 +84,96 @@ def _read_skin(sc, shape):
             "maintainMax": cmds.getAttr(sc + ".maintainMaxInfluences"), "blend": blend}
 
 
+def _topology(shape):
+    """Fingerprint of the face/vertex layout: UVs can only be copied between meshes with the same one."""
+    counts, conn = om.MFnMesh(_sel(shape).getDagPath(0)).getVertices()
+    h = hashlib.md5()
+    h.update(",".join(map(str, counts)).encode())
+    h.update(b"|")
+    h.update(",".join(map(str, conn)).encode())
+    return h.hexdigest()
+
+
+def _read_uv(shape):
+    fn = om.MFnMesh(_sel(shape).getDagPath(0))
+    sets = []
+    for name in fn.getUVSetNames():
+        u, v = fn.getUVs(name)
+        counts, ids = fn.getAssignedUVs(name)
+        sets.append({"name": name, "u": list(u), "v": list(v), "counts": list(counts), "ids": list(ids)})
+    return {"sets": sets, "current": fn.currentUVSetName(), "topo": _topology(shape)}
+
+
+def _orig_shape(shape):
+    """The skinned mesh's original (pre-deformer) shape, or None."""
+    try:
+        g = cmds.deformableShape(shape, originalGeometry=True) or []
+    except Exception:
+        return None
+    g = [x.split(".")[0] for x in g if x]
+    return (cmds.ls(g[0], long=True) or [None])[0] if g else None
+
+
+def _same_uv(a, b):
+    if [x["name"] for x in a["sets"]] != [x["name"] for x in b["sets"]] or a["current"] != b["current"]:
+        return False
+    for x, y in zip(a["sets"], b["sets"]):
+        if x["counts"] != y["counts"] or x["ids"] != y["ids"] or len(x["u"]) != len(y["u"]):
+            return False
+        if any(abs(p - q) > 1e-6 for p, q in zip(x["u"] + x["v"], y["u"] + y["v"])):
+            return False
+    return True
+
+
+def _apply_uv(e, shape):
+    """Copy the rig mesh's UVs (every UV set) onto this skinned mesh. Returns 'same', 'done' or raises."""
+    uv = e.get("uv")
+    if not uv:
+        return None
+    if _topology(shape) != uv["topo"]:
+        raise ValueError(u"面的拓樸不同（點／面順序不一樣），不能直接複製 UV")
+    if _same_uv(_read_uv(shape), uv):
+        return "same"
+    orig = _orig_shape(shape)
+    if not orig or orig == shape:
+        raise ValueError(u"找不到蒙皮前的原始形狀")
+    if cmds.listConnections(orig + ".inMesh", s=True, d=False):
+        raise ValueError(u"原始形狀上游還有建模歷史，UV 沒換（請先刪掉模型的 non-deformer history）")
+    if _topology(orig) != uv["topo"]:
+        raise ValueError(u"原始形狀的拓樸和 rig 不同")
+    fn = om.MFnMesh(_sel(orig).getDagPath(0))
+    want = [x["name"] for x in uv["sets"]]
+    have = list(fn.getUVSetNames())
+    for x in uv["sets"]:
+        if x["name"] not in have:
+            fn.createUVSet(x["name"])
+        fn.clearUVs(x["name"])
+        fn.setUVs(om.MFloatArray(x["u"]), om.MFloatArray(x["v"]), x["name"])
+        fn.assignUVs(om.MIntArray(x["counts"]), om.MIntArray(x["ids"]), x["name"])
+    fn.setCurrentUVSetName(uv["current"])
+    for name in have:
+        if name not in want:
+            try:
+                fn.deleteUVSet(name)
+            except Exception:
+                pass
+    cmds.dgdirty(shape)
+    # the current UV set is a setting of each shape node: the visible (deformed) one has its own
+    try:
+        cmds.setAttr(shape + ".currentUVSet", uv["current"], type="string")
+    except Exception:
+        pass
+    if not _same_uv(_read_uv(shape), uv):
+        raise ValueError(u"寫入後讀回來的 UV 和 rig 不一樣")
+    return "done"
+
+
 def read_scene(cb=None):
     """Weights of every skinned mesh in the current scene."""
     meshes = []
     for key, (sc, shape, tr) in sorted(_skin_map().items()):
         e = _read_skin(sc, shape)
-        e.update({"key": key, "short": key.split("|")[-1], "skin": sc})
+        e.update({"key": key, "short": key.split("|")[-1], "skin": sc, "uv": _read_uv(shape)})
         meshes.append(e)
         _log(cb, u"  讀取 %s：%d 個頂點、%d 根骨頭" % (e["short"], e["vtx"], len(e["infs"])))
     return {"meshes": meshes}
@@ -160,7 +246,7 @@ def _apply_one(e, sc, shape, cb):
     return {"added": missing, "bpm": bpm_set, "err": err}
 
 
-def apply_scene(data, cb=None):
+def apply_scene(data, cb=None, uv=False):
     skins = _skin_map()
     done, skipped = [], []
     for e in data["meshes"]:
@@ -171,9 +257,17 @@ def apply_scene(data, cb=None):
         try:
             r = _apply_one(e, t[0], t[1], cb)
             r["mesh"] = e["short"]
-            done.append(r)
             extra = (u"，補上骨頭 %s" % ", ".join(r["added"])) if r["added"] else u""
-            _log(cb, u"  %s：已換%s" % (e["short"], extra))
+            if uv:
+                try:
+                    r["uv"] = _apply_uv(e, t[1])
+                    extra += {"done": u"，UV 已同步", "same": u"，UV 本來就一樣"}.get(r["uv"], u"")
+                except Exception as ex:
+                    r["uv"] = "error"
+                    r["uvError"] = str(ex)
+                    extra += u"，UV 沒換（%s）" % ex
+            done.append(r)
+            _log(cb, u"  %s：已換權重%s" % (e["short"], extra))
         except Exception as ex:
             skipped.append((e["short"], str(ex)))
     for name, why in skipped:
@@ -211,13 +305,13 @@ def _backup(path):
     return dst
 
 
-def swap_file(path, out, data, overwrite=False, cb=None):
-    """Open an animation file, put the rig's weights in, check the animation, save."""
+def swap_file(path, out, data, overwrite=False, cb=None, uv=False):
+    """Open an animation file, put the rig's weights (and UVs when uv=True) in, check the animation, save."""
     cmds.file(path, open=True, force=True, executeScriptNodes=False, ignoreVersion=True)
     cur = cmds.currentTime(q=True)
     stats0 = _anim_stats()
     snap0 = _joint_snapshot()
-    rep = apply_scene(data, cb)
+    rep = apply_scene(data, cb, uv=uv)
     if not rep["done"]:
         raise RuntimeError(u"沒有任何模型能換（%s）" % "; ".join(u"%s：%s" % s for s in rep["skipped"]))
     stats1 = _anim_stats()

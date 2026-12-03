@@ -1516,13 +1516,23 @@ class Window(QtWidgets.QDialog):
         v.addLayout(row)
         for x in (self.wt_new, self.wt_over):
             x.toggled.connect(self._wt_refresh)
+        row = QtWidgets.QHBoxLayout()
+        self.wt_uv = QtWidgets.QCheckBox(u"同時同步 UV")
+        self.wt_uv.setChecked(self.settings.value("wt_uv", "true") == "true")
+        row.addWidget(self.wt_uv)
+        row.addWidget(self._help(u"把 rig 檔模型的 UV（所有 UV set）複製到動作檔的同一個模型。<br>"
+                                 u"寫在蒙皮前的原始形狀上，不會多出歷史節點，動作和權重都不受影響。<br>"
+                                 u"<span style='color:#f0b860'>點和面的順序要完全一樣</span>（只改 UV、沒改拓樸）；"
+                                 u"不一樣的模型 UV 會略過，權重照換，紀錄裡會寫原因。"))
+        row.addStretch(1)
+        v.addLayout(row)
         self.wt_suffix.textChanged.connect(self._wt_refresh)
         self.wt_run = QtWidgets.QPushButton(u"開始模型更新（背景處理，Maya 可繼續用）")
         self.wt_run.setMinimumHeight(36)
         self.wt_run.clicked.connect(self._wt_start)
         v.addWidget(self.wt_run)
         note = QtWidgets.QLabel(u"每個檔：開檔 → 依模型名稱找到同一個模型（頂點數要一樣）→ 動作檔缺的骨頭補進蒙皮 → "
-                                u"權重、綁定矩陣換成 rig 的 → 檢查 key 數量和骨頭位置完全沒變 → 存檔。"
+                                u"權重、綁定矩陣換成 rig 的（勾了同步 UV 也換 UV）→ 檢查 key 數量和骨頭位置完全沒變 → 存檔。"
                                 u"rig 裡有、動作檔沒有的模型會略過。")
         note.setWordWrap(True)
         note.setStyleSheet("color:#888")
@@ -1635,6 +1645,7 @@ class Window(QtWidgets.QDialog):
         self.settings.setValue("wt_rig", rig)
         self.settings.setValue("wt_suffix", self.wt_suffix.text().strip())
         self.settings.setValue("wt_mode", "over" if over else "new")
+        self.settings.setValue("wt_uv", "true" if self.wt_uv.isChecked() else "false")
         for r in range(self.wt_table.rowCount()):
             if self.wt_table.item(r, 2).text().startswith(u"輸出檔已存在") and not over:
                 continue
@@ -1642,7 +1653,8 @@ class Window(QtWidgets.QDialog):
             self.wt_table.item(r, 2).setForeground(QtGui.QColor("#cccccc"))
         self._job_table = self.wt_table
         self.bt_log.setChecked(True)
-        self._run({"mode": "weights", "rig": rig, "items": items, "overwrite": over}, len(items))
+        self._run({"mode": "weights", "rig": rig, "items": items, "overwrite": over, "uv": self.wt_uv.isChecked()},
+                  len(items))
 
     def _build_record(self):
         w = QtWidgets.QWidget()
